@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Neon Devour</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #050505; font-family: 'Segoe UI', Tahoma, sans-serif; }
+        canvas { display: block; }
+        
+        /* UI OVERLAYS */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        
+        #login-screen {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.8); padding: 40px; border-radius: 15px;
+            border: 2px solid #00ffcc; text-align: center; pointer-events: auto;
+            box-shadow: 0 0 30px #00ffcc;
+        }
+        
+        input { padding: 10px; font-size: 18px; border-radius: 5px; border: none; outline: none; text-align: center; }
+        button { 
+            padding: 10px 25px; font-size: 18px; margin-top: 15px; 
+            background: #00ffcc; border: none; border-radius: 5px; cursor: pointer; font-weight: bold;
+            transition: 0.2s;
+        }
+        button:hover { background: #fff; box-shadow: 0 0 15px #fff; }
+        
+        #leaderboard {
+            position: absolute; top: 10px; right: 10px;
+            background: rgba(0, 0, 0, 0.5); color: white; padding: 10px;
+            border-radius: 5px; min-width: 150px;
+        }
+        h3 { margin: 0 0 10px 0; border-bottom: 1px solid #444; padding-bottom: 5px; }
+        .lb-item { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 3px; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="leaderboard" style="display:none;">
+            <h3>LEADERBOARD</h3>
+            <div id="lb-content"></div>
+        </div>
+
+        <div id="login-screen">
+            <h1 style="color:white; margin-top:0;">NEON DEVOUR</h1>
+            <input type="text" id="username" placeholder="Enter Nickname" maxlength="12">
+            <br>
+            <button onclick="joinGame()">PLAY</button>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const socket = io();
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Game State
+        let myId = null;
+        let players = {};
+        let food = [];
+        let mapSize = { w: 2000, h: 2000 };
+        let isPlaying = false;
+        
+        // Camera Viewport
+        let camX = 0, camY = 0;
+        
+        // Mouse Input
+        let mouseX = 0, mouseY = 0;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- INPUT ---
+        window.addEventListener('mousemove', (e) => {
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+        });
+
+        function joinGame() {
+            const name = document.getElementById('username').value || "Blob";
+            socket.emit('join_game', { name: name });
+            document.getElementById('login-screen').style.display = 'none';
+            document.getElementById('leaderboard').style.display = 'block';
+            isPlaying = true;
+        }
+
+        // --- SOCKET EVENTS ---
+        socket.on('connect', () => { myId = socket.id; });
+        
+        socket.on('init_game', (data) => {
+            players = data.players;
+            food = data.food;
+            mapSize = data.map;
+        });
+
+        socket.on('update_players', (srvPlayers) => { players = srvPlayers; });
+        
+        socket.on('player_moved', (p) => {
+            // Update specific player
+            players[p.id] = p;
+        });
+        
+        socket.on('remove_player', (pid) => { delete players[pid]; });
+        
+        socket.on('food_update', (srvFood) => { food = srvFood; });
+
+        socket.on('player_died', (data) => {
+            if (data.victim === myId) {
+                alert("You were eaten by " + data.killer + "!");
+                location.reload(); // Simple restart
+            }
+            delete players[data.victim];
+        });
+
+        // --- GAME LOOP ---
+        function update() {
+            if (!isPlaying || !players[myId]) return;
+
+            const me = players[myId];
+            
+            // Calculate movement direction relative to screen center
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
+            
+            const dx = mouseX - centerX;
+            const dy = mouseY - centerY;
+            const distance = Math.sqrt(dx*dx + dy*dy);
+            
+            // Speed logic: bigger = slower
+            const speed = Math.max(2, 6 - (me.radius / 50)); 
+            
+            if (distance > 5) {
+                const angle = Math.atan2(dy, dx);
+                me.x += Math.cos(angle) * speed;
+                me.y += Math.sin(angle) * speed;
+                
+                // Keep strictly inside map
+                me.x = Math.max(0, Math.min(mapSize.w, me.x));
+                me.y = Math.max(0, Math.min(mapSize.h, me.y));
+
+                // Send to server
+                socket.emit('move', { x: me.x, y: me.y });
+            }
+
+            // Update Camera to center on me
+            camX = me.x - canvas.width / 2;
+            camY = me.y - canvas.height / 2;
+        }
+
+        function draw() {
+            // 1. CLEAR SCREEN
+            ctx.fillStyle = '#050505';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 2. WORLD LAYER (Affected by Camera)
+            ctx.save();
+            ctx.translate(-camX, -camY); // Camera ON
+
+            // Draw Map & Grid
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 5;
+            ctx.strokeRect(0, 0, mapSize.w, mapSize.h);
+            
+            ctx.strokeStyle = '#1a1a1a';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let x = 0; x <= mapSize.w; x += 100) { ctx.moveTo(x, 0); ctx.lineTo(x, mapSize.h); }
+            for (let y = 0; y <= mapSize.h; y += 100) { ctx.moveTo(0, y); ctx.lineTo(mapSize.w, y); }
+            ctx.stroke();
+
+            // Draw Food
+            for (let f of food) {
+                ctx.beginPath();
+                ctx.arc(f.x, f.y, 5, 0, Math.PI * 2);
+                ctx.fillStyle = '#ff00ff';
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = '#ff00ff';
+                ctx.fill();
+            }
+            ctx.shadowBlur = 0;
+
+            // Draw Players (The actual blobs)
+            const sortedPlayers = Object.values(players).sort((a, b) => a.radius - b.radius);
+            for (let p of sortedPlayers) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                ctx.fillStyle = p.color;
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = p.color;
+                ctx.fill();
+                ctx.shadowBlur = 0;
+                
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(p.name, p.x, p.y);
+            }
+
+            ctx.restore(); // Camera OFF - Back to UI coordinates
+
+            // 3. HUD LAYER (Arrows & UI)
+            
+            // Loop through players to draw arrows if they are off-screen
+            if (players[myId]) {
+                const me = players[myId];
+                
+                for (let pid in players) {
+                    if (pid === myId) continue; // Don't point to myself
+                    
+                    let p = players[pid];
+                    
+                    // Calculate where they are on my screen currently
+                    let screenX = p.x - camX;
+                    let screenY = p.y - camY;
+
+                    // Check if they are outside the visible canvas
+                    if (screenX < 0 || screenX > canvas.width || 
+                        screenY < 0 || screenY > canvas.height) {
+                        drawArrow(me, p);
+                    }
+                }
+            }
+
+            updateLeaderboard();
+            requestAnimationFrame(draw);
+        }
+
+        // --- NEW HELPER FUNCTION ---
+        function drawArrow(me, target) {
+            // 1. Calculate angle from Center of screen to Target
+            // We use center because the player is always in the center of the screen
+            const dx = target.x - me.x;
+            const dy = target.y - me.y;
+            const angle = Math.atan2(dy, dx);
+
+            // 2. Position the arrow in a circle around the center
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
+            // Radius is half the screen size minus some padding so it doesn't touch the edge
+            const radius = Math.min(centerX, centerY) - 50; 
+
+            const arrowX = centerX + Math.cos(angle) * radius;
+            const arrowY = centerY + Math.sin(angle) * radius;
+
+            // 3. Draw the Arrow
+            ctx.save();
+            ctx.translate(arrowX, arrowY);
+            ctx.rotate(angle); // Rotate to point at enemy
+
+            ctx.beginPath();
+            ctx.moveTo(10, 0);   // Tip
+            ctx.lineTo(-10, 10); // Bottom Left
+            ctx.lineTo(-10, -10);// Bottom Right
+            ctx.closePath();
+
+            ctx.fillStyle = target.color; // Arrow matches enemy color
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = target.color;
+            ctx.fill();
+            
+            ctx.restore();
+        }
+
+        function updateLeaderboard() {
+            const list = document.getElementById('lb-content');
+            list.innerHTML = '';
+            // Top 5 players
+            const top5 = Object.values(players)
+                .sort((a, b) => b.radius - a.radius)
+                .slice(0, 5);
+                
+            top5.forEach(p => {
+                const row = document.createElement('div');
+                row.className = 'lb-item';
+                row.innerHTML = `<span>${p.name}</span> <span>${Math.floor(p.radius)}</span>`;
+                list.appendChild(row);
+            });
+        }
+
+        // Main Loop
+        setInterval(update, 1000 / 30); // Logic at 30 FPS
+        draw(); // Render at max FPS
+
+    </script>
+</body>
+</html>
